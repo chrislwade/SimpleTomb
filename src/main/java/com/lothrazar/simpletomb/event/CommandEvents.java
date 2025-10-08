@@ -37,6 +37,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.items.IItemHandler;
@@ -74,6 +75,12 @@ public class CommandEvents {
                 .executes(x -> {
                   return exeDelete(x, getPlayerProfile(x));
                 })))
+        .then(Commands.literal(TombCommands.PLACE.toString())
+            .then(Commands.argument(ARG_PLAYER, GameProfileArgument.gameProfile()).suggests((cs, b) -> buildPlayerArg(cs, b))
+                .then(Commands.argument(ARG_SELECTED, IntegerArgumentType.integer())
+                    .executes(x -> {
+                      return exePlace(x, getPlayerProfile(x), IntegerArgumentType.getInteger(x, ARG_SELECTED));
+                    }))))
     // more go here
     );
   }
@@ -169,6 +176,64 @@ public class CommandEvents {
     }
     return 0;
   }
+  
+  private int exePlace(CommandContext<CommandSourceStack> ctx, GameProfile target, int index) throws CommandSyntaxException {
+    ServerPlayer executor = ctx.getSource().getPlayerOrException();
+    ServerLevel targetWorld = ctx.getSource().getLevel();
+    
+    // Get the block the player is looking at
+    BlockHitResult hitResult = (BlockHitResult) executor.pick(20.0D, 0.0F, false);
+    BlockPos targetPos = hitResult.getBlockPos().relative(hitResult.getDirection());
+    
+    if (!targetWorld.isInWorldBounds(targetPos)) {
+      MutableComponent msg = Component.translatable("Target position is out of world bounds");
+      msg.setStyle(Style.EMPTY.withColor(ChatFormatting.RED));
+      ctx.getSource().sendFailure(msg);
+      return 1;
+    }
+    
+    // Check if the position is valid for placement
+    if (!WorldHelper.isValidPlacement(targetWorld, targetPos)) {
+      MutableComponent msg = Component.translatable("Invalid placement location - must be air or water");
+      msg.setStyle(Style.EMPTY.withColor(ChatFormatting.RED));
+      ctx.getSource().sendFailure(msg);
+      return 1;
+    }
+    
+    ctx.getSource().sendSuccess(() -> Component.translatable("Attempting to place tomb [" + index + "] for player " + target.getName() + " at " + targetPos.toShortString()), false);
+    
+    PlayerTombRecords found = ModTomb.GLOBAL.findGrave(target.getId());
+    if (found != null && found.playerGraves.size() > index) {
+      CompoundTag grave = found.playerGraves.get(index);
+      if (grave == null) {
+        ModTomb.LOGGER.error("Invalid grave index " + index + "; try between 0 and  " + (found.playerGraves.size() - 1));
+        return 1;
+      }
+      
+      List<ItemStack> drops = PlayerTombRecords.getDrops(grave);
+      Direction facing = executor.getDirection().getOpposite();
+      BlockState state = PlayerTombEvents.getRandomGrave(targetWorld, facing);
+      
+      boolean wasPlaced = WorldHelper.placeGrave(targetWorld, targetPos, state);
+      if (wasPlaced) {
+        BlockEntityTomb tile = (BlockEntityTomb) targetWorld.getBlockEntity(targetPos);
+        tile.initTombstoneOwner(target);
+        IItemHandler itemHandler = tile.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+        
+        for (ItemStack d : drops) {
+          ItemHandlerHelper.insertItemStacked(itemHandler, d.copy(), false);
+        }
+        
+        ctx.getSource().sendSuccess(() -> {
+          MutableComponent msg = Component.translatable("Successfully placed tomb at " + targetPos.toShortString());
+          msg.setStyle(Style.EMPTY.withColor(ChatFormatting.GREEN));
+          return msg;
+        }, true);
+      }
+    }
+    return 0;
+  }
+
   //
   //  private void badCommandMsg(ServerPlayerEntity player) {
   //    //.setStyle(Style.EMPTY.setFormatting(TextFormatting.GOLD))
